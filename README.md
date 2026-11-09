@@ -140,8 +140,12 @@ Totals are persisted with file and directory fsync plus atomic rename in
 `energy.json` beside the configured trip database. The file is authoritative;
 Redis is a presentation snapshot. A corrupt file is reported as unavailable,
 never silently replaced with zero totals. Baselines are deliberately not
-restored across process restarts. `energy` publishes `updated-at` after each
-atomic hash update. Existing ECU energy counters and instantaneous power are
+restored across process restarts. The service reads `vehicle`, `battery:0` and
+`battery:1` when one of them announces a change (bursts are coalesced for 300 ms)
+and otherwise every 5 seconds. `energy` is published immediately when its content
+changes and at least every 5 seconds, because `updated-at` doubles as the
+freshness signal that consumers treat as stale after 10 seconds. It is published
+after each atomic hash update. Existing ECU energy counters and instantaneous power are
 unchanged and have a separate measurement period.
 
 ## Storage

@@ -79,8 +79,46 @@ func publish(ctx context.Context, client *redis.Client, fields map[string]any) e
 	return err
 }
 
+// heartbeatInterval is how often the snapshot is re-read and re-published
+// without any change notification. The dashboard treats a snapshot whose
+// updated-at is older than ten seconds as unavailable, so this has to stay
+// well below that.
+var heartbeatInterval = 5 * time.Second
+
+// coalesceDelay gathers the burst of notifications one battery read produces.
+const coalesceDelay = 300 * time.Millisecond
+
+// comparable drops updated-at, which changes on every publish, so that a
+// snapshot is only written early when something else in it changed.
+func comparable(fields map[string]any) map[string]string {
+	out := make(map[string]string, len(fields))
+	for k, v := range fields {
+		if k != "updated-at" {
+			out[k] = fmt.Sprint(v)
+		}
+	}
+	return out
+}
+
+func sameFields(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if w, ok := b[k]; !ok || w != v {
+			return false
+		}
+	}
+	return true
+}
+
 // Run never commands batteries or changes their sampling/activation policy.
 // The durable file is authoritative; Redis is only the presentation snapshot.
+//
+// It reads the vehicle and battery hashes when one of them announces a change
+// and otherwise every heartbeatInterval. Battery samples arrive about every 40
+// seconds and the totals only move with them, so a once-a-second read and
+// publish was almost entirely repeated work.
 func Run(ctx context.Context, client *redis.Client, path string, logger *slog.Logger) error {
 	now := time.Now()
 	totals, err := load(path, now)
@@ -95,8 +133,15 @@ func Run(ctx context.Context, client *redis.Client, path string, logger *slog.Lo
 	}
 	a := New(totals, now)
 	saved := totals
-	ticker := time.NewTicker(time.Second)
+
+	sub := client.Subscribe(ctx, "vehicle", "battery:0", "battery:1")
+	defer sub.Close()
+	notifications := sub.Channel()
+
+	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
+	var lastPublished map[string]string
+	heartbeat := true // the first pass publishes unconditionally
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		vehicle, packs, readErr := snapshot(readCtx, client)
@@ -124,16 +169,47 @@ func Run(ctx context.Context, client *redis.Client, path string, logger *slog.Lo
 		}
 		presentation := *a
 		presentation.Totals = saved
-		pubCtx, pubCancel := context.WithTimeout(ctx, 2*time.Second)
-		err = publish(pubCtx, client, presentation.Fields(time.Now(), status))
-		pubCancel()
-		if err != nil && ctx.Err() == nil {
-			logger.Warn("publish energy accounting", "error", err)
+		fields := presentation.Fields(time.Now(), status)
+		current := comparable(fields)
+		if heartbeat || lastPublished == nil || !sameFields(current, lastPublished) {
+			pubCtx, pubCancel := context.WithTimeout(ctx, 2*time.Second)
+			err = publish(pubCtx, client, fields)
+			pubCancel()
+			if err != nil {
+				if ctx.Err() == nil {
+					logger.Warn("publish energy accounting", "error", err)
+				}
+			} else {
+				lastPublished = current
+			}
 		}
+		heartbeat = false
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			heartbeat = true
+		case _, ok := <-notifications:
+			if !ok {
+				notifications = nil // the heartbeat still keeps the snapshot current
+				continue
+			}
+			// One battery read touches many fields: let the burst finish.
+			timer := time.NewTimer(coalesceDelay)
+		drain:
+			for {
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return nil
+				case _, open := <-notifications:
+					if !open {
+						notifications = nil
+					}
+				case <-timer.C:
+					break drain
+				}
+			}
 		}
 	}
 }
