@@ -81,9 +81,9 @@ func publish(ctx context.Context, client *redis.Client, fields map[string]any) e
 
 // heartbeatInterval is how often the snapshot is re-read and re-published
 // without any change notification. The dashboard treats a snapshot whose
-// updated-at is older than ten seconds as unavailable, so this has to stay
-// well below that.
-var heartbeatInterval = 5 * time.Second
+// updated-at is older than 90 seconds as unavailable, so this keeps two beats
+// of margin.
+var heartbeatInterval = 30 * time.Second
 
 // coalesceDelay gathers the burst of notifications one battery read produces.
 const coalesceDelay = 300 * time.Millisecond
