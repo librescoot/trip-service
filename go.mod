@@ -3,7 +3,7 @@ module github.com/librescoot/trip-service
 go 1.24.0
 
 require (
-	github.com/librescoot/redis-ipc v0.15.5-0.20261111175103-0bca8184dc69
+	github.com/librescoot/redis-ipc v0.16.0
 	github.com/redis/go-redis/v9 v9.18.0
 	modernc.org/sqlite v1.37.1
 )
